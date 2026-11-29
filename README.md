@@ -1,54 +1,30 @@
 # Antler
 
-**Antler** is a cross-platform Python command-line shell focused on clear and scriptable data-flow management.
-
-## Features
-
-- Cross-platform built-in commands
-- External executable support
-- Command history and tab completion
-- Aliases
-- Simple pipelines using `|`
-- Output redirection using `>`
-- No third-party dependencies
+Antler is a network data-flow management shell written in Python.
 
 ## Run
 
 ```bash
-python3 antler.py
+python3 antler_network.py
 ```
 
-Or:
-
-```bash
-python3 cli.py
-```
-
-## Built-ins
-
-| Command | Description |
-|---|---|
-| `help` | Show available commands |
-| `pwd` | Print the current directory |
-| `cd [directory]` | Change directory |
-| `clear` | Clear the terminal |
-| `echo [text]` | Print text |
-| `env` | Print environment variables |
-| `alias [name=value]` | Show or set aliases |
-| `unalias name` | Remove an alias |
-| `exit` | Exit Antler |
-
-## Examples
+## Flow commands
 
 ```text
-antler [repo]> pwd
-antler [repo]> alias hi=echo hello
-antler [repo]> hi there
-antler [repo]> ls | find .py > python_files.txt
+flow add NAME PROTOCOL SOURCE DESTINATION [PORT] [allow|deny]
+flow list
+flow remove NAME
+policy save PATH
+policy load PATH
 ```
 
-## Test
+## Example
 
-```bash
-python3 -m unittest discover -s tests
+```text
+antler flow> flow add web tcp 10.0.0.0/24 10.0.1.10 443 allow
+antler flow> flow add blocked udp 10.0.0.0/24 198.51.100.20 53 deny
+antler flow> policy save antler-policy.json
+antler flow> flow list
 ```
+
+Policies are stored as JSON flow rules.
