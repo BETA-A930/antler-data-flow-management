@@ -1,9 +1,7 @@
-#!/usr/bin/env python3
-"""Antler distributed network control entry points."""
-
 from __future__ import annotations
 
 import argparse
+import json
 import os
 
 from antler_network import AntlerControlClient, AntlerControlServer, AntlerNetworkShell
