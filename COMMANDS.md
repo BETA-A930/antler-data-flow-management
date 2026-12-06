@@ -1,256 +1,132 @@
 # Antler Command Reference
 
-This document lists commands available in the Antler software on the
+This command reference describes the TLS-enabled implementation on the
 `feature/central-client-architecture` branch.
 
-> Current limitation: `traffic` and `router apply` depend on adapters. The
-> default code does not capture whole-network Wi-Fi packets or automatically
-> apply rules to a router.
+## Launch modes
 
-## Install and test
-
-Run these in the repository directory:
+Start the TLS central server (certificate SAN must match client `--host`):
 
 ```bash
-python3 -m pip install psutil
-python3 -m pytest
+export ANTLER_TOKEN='long-random-secret'
+python3 antler_server.py server --host 0.0.0.0 --port 6777 --tls-cert server.crt --tls-key server.key
 ```
 
-`psutil` is used when available for local interface counters.
-
-## Local network shell
-
-Start the local flow shell:
+Optional mutual TLS requires a client certificate issued by this CA:
 
 ```bash
-python3 antler_network.py
+python3 antler_server.py server --host 0.0.0.0 --port 6777 \
+  --tls-cert server.crt --tls-key server.key --client-ca-file client-ca.crt
 ```
 
-Start the general Antler operating-system shell:
+Connect a TLS client using system trust or a CA file:
 
 ```bash
-python3 cli.py
+export ANTLER_TOKEN='long-random-secret'
+python3 antler_server.py client --host antler-core.example.net --port 6777 --ca-file ca.crt
 ```
 
-## Central server
-
-Start the server on loopback for an SSH-tunneled or local connection:
-
-```bash
-export ANTLER_TOKEN='replace-with-a-long-random-secret'
-python3 antler_server.py server --host 127.0.0.1 --port 6777
-```
-
-Start it on all network interfaces only on a trusted network:
-
-```bash
-export ANTLER_TOKEN='replace-with-a-long-random-secret'
-python3 antler_server.py server --host 0.0.0.0 --port 6777
-```
-
-Server options:
+Mutual TLS client options:
 
 ```text
-server --host HOST --port PORT --token-env ENV_NAME
+--client-cert CERTIFICATE_PEM
+--client-key PRIVATE_KEY_PEM
 ```
 
-Defaults:
+Server options: `--host`, `--port`, `--token-env`, `--tls-cert`, `--tls-key`,
+and optional `--client-ca-file`.
+Client options: `--host`, `--port`, `--token-env`, optional `--ca-file`, and
+optional paired `--client-cert`/`--client-key`.
+
+## Flow and policy commands
 
 ```text
---host       127.0.0.1
---port       6777
---token-env  ANTLER_TOKEN
-```
-
-## Remote client
-
-Connect through a reachable server or SSH-tunneled endpoint:
-
-```bash
-export ANTLER_TOKEN='replace-with-a-long-random-secret'
-python3 antler_server.py client --host CORE_COMPUTER_IP --port 6777
-```
-
-Client options:
-
-```text
-client --host HOST --port PORT --token-env ENV_NAME
-```
-
-Create an SSH tunnel before starting the client:
-
-```bash
-ssh -L 6777:127.0.0.1:6777 USER@CORE_COMPUTER_IP
-```
-
-Then connect locally:
-
-```bash
-python3 antler_server.py client --host 127.0.0.1 --port 6777
-```
-
-## Flow-policy commands
-
-Enter these inside either `antler_network.py` or a remote Antler client prompt:
-
-### Add a flow rule
-
-```text
-flow add NAME PROTOCOL SOURCE DESTINATION PORT ACTION
-```
-
-Example:
-
-```text
-flow add web tcp 10.0.0.0/24 10.0.1.10 443 allow
-flow add blocked-dns udp 10.0.0.0/24 1.1.1.1 53 deny
-```
-
-Arguments:
-
-```text
-NAME          Unique rule name
-PROTOCOL      Network protocol, such as tcp or udp
-SOURCE        Source IP or CIDR network
-DESTINATION   Destination IP or CIDR network
-PORT          Optional numeric destination port
-ACTION        allow or deny; defaults to allow
-```
-
-The compact form without a port or action is also accepted:
-
-```text
-flow add NAME PROTOCOL SOURCE DESTINATION
-```
-
-For a port without an action:
-
-```text
-flow add NAME PROTOCOL SOURCE DESTINATION PORT
-```
-
-### List flow rules
-
-```text
+flow add NAME PROTOCOL SOURCE DESTINATION [PORT] [allow|deny]
 flow list
-```
-
-### Remove a flow rule
-
-```text
 flow remove NAME
-```
-
-Example:
-
-```text
-flow remove web
-```
-
-## Policy file commands
-
-Save the in-memory policy to JSON:
-
-```text
 policy save PATH
-```
-
-Example:
-
-```text
-policy save antler-policy.json
-```
-
-Load a policy from JSON:
-
-```text
 policy load PATH
 ```
 
-Example:
+Examples:
 
 ```text
-policy load antler-policy.json
+flow add https tcp 192.168.1.0/24 192.168.1.10 443 allow
+flow add blocked-dns udp 192.168.1.0/24 1.1.1.1 53 deny
+flow list
+flow remove blocked-dns
+policy save policy.json
+policy load policy.json
 ```
 
-## Status and telemetry commands
+These commands maintain policy data. The telemetry adapter is read-only; policy
+rules are not enforced by the default router integration.
 
-Show adapter status:
+## Traffic and status
 
 ```text
 status
+traffic
+traffic watch [INTERVAL_SECONDS] [SAMPLES]
 ```
 
-Request traffic/interface telemetry:
+Examples:
 
 ```text
 traffic
+traffic watch
+traffic watch 2 10
 ```
 
-The default local adapter reports aggregate interface counters and does not
-capture packet payloads or Wi-Fi security keys. It cannot identify individual
-clients or replace router telemetry.
+The watch defaults to 2-second intervals and 5 samples; allowed intervals are
+0.2–60 seconds and sample counts are 1–100. Traffic output consists of
+router-provided per-device IDs/names and aggregate byte counters, or local
+aggregate interface counters. It does not include packet contents.
 
-## Router command
+## Router telemetry configuration
 
-Request application of the current flow policy through the configured router
-adapter:
-
-```text
-router apply
-```
-
-The default adapter returns `applied: false` because no vendor or router API
-adapter is configured.
-
-## Database REST API commands
-
-Configure these environment variables on the **central server**:
+Set on the central server:
 
 ```bash
-export ANTLER_DATABASE_API_URL='https://api.example.com/v1/'
-export ANTLER_DATABASE_API_KEY='your-secret-key'
+ANTLER_ROUTER_API_URL='https://router.example.net/api/v1/'
+ANTLER_ROUTER_API_KEY='read-only-secret'
+ANTLER_ROUTER_CLIENTS_ENDPOINT='clients'
 ```
 
-Bearer authentication is the default:
-
-```text
-Authorization: Bearer <ANTLER_DATABASE_API_KEY>
-```
-
-For an API provider that uses `X-API-Key`:
+Optional authentication header settings:
 
 ```bash
-export ANTLER_DATABASE_AUTH_HEADER='X-API-Key'
-export ANTLER_DATABASE_AUTH_SCHEME=''
+ANTLER_ROUTER_AUTH_HEADER='X-API-Key'
+ANTLER_ROUTER_AUTH_SCHEME=''
 ```
 
-Then call a **relative** API path:
+The router must expose a read-only HTTPS JSON endpoint returning a `clients`
+array with `device_id`, `name`, `interface`, `bytes_sent`, `bytes_received`, and
+optional `last_seen` fields. `traffic` reads one current sample. `traffic watch`
+polls for a short live view. A router-specific adapter is needed when the
+vendor API uses a different schema.
+
+## Database API
+
+Set on the central server:
+
+```bash
+ANTLER_DATABASE_API_URL='https://api.example.com/v1/'
+ANTLER_DATABASE_API_KEY='secret'
+```
+
+Optional `ANTLER_DATABASE_AUTH_HEADER` and `ANTLER_DATABASE_AUTH_SCHEME` select
+the API's auth header style. Query a relative path using GET:
 
 ```text
-database get /records
 database get /records?limit=10
 ```
 
-Database API behavior:
-
-```text
-Method             GET only
-Transport          HTTPS required
-Response format    JSON only
-Maximum size       1 MiB
-Absolute URLs      Rejected
-Path traversal     Rejected
-API key location   Central-server environment only
-```
-
-## General shell commands
-
-These commands are available in `python3 cli.py`:
+## General shell (`python3 cli.py`)
 
 ```text
 alias [name=value]
-unali​​as NAME
+unalias NAME
 cd [directory]
 pwd
 clear
@@ -260,84 +136,18 @@ exit
 help
 ```
 
-Examples:
-
-```text
-alias
-alias ll='ls -la'
-unalias ll
-cd /path/to/directory
-pwd
-echo Hello
-clear
-env
-exit
-```
-
-For ordinary operating-system commands, enter the executable name directly:
-
-```text
-ls -la
-python3 --version
-ping 127.0.0.1
-```
-
-Antler supports simple pipelines and output redirection:
+Ordinary OS commands are passed to the operating system. Simple pipelines and
+output redirection are supported:
 
 ```text
 ls -la | grep antler
-ls -la > directory-list.txt
+ls -la > listing.txt
 ```
 
-## Prompt commands
+## Security boundaries
 
-From any interactive Antler prompt:
-
-```text
-help
-exit
-quit
-```
-
-`exit` and `quit` close remote-client sessions. In `antler_network.py`, use
-`EOF` or `Ctrl+C` to leave the prompt.
-
-## Security environment variables
-
-```text
-ANTLER_TOKEN                  Shared central/server authentication token
-ANTLER_DATABASE_API_URL       HTTPS base URL for the database REST API
-ANTLER_DATABASE_API_KEY       Database API credential
-ANTLER_DATABASE_AUTH_HEADER   Authentication header name
-ANTLER_DATABASE_AUTH_SCHEME   Optional authentication scheme prefix
-```
-
-Keep secrets outside source control and rotate them regularly. Never expose
-port `6777` directly to the public Internet; use a VPN, SSH tunnel, or TLS
-reverse proxy.
-
-## Test commands
-
-Run the complete test suite:
-
-```bash
-python3 -m pytest
-```
-
-Run network/distributed tests:
-
-```bash
-python3 -m pytest tests/test_network.py tests/test_distributed.py
-```
-
-Run database API tests:
-
-```bash
-python3 -m pytest tests/test_database_api.py
-```
-
-Run general shell tests:
-
-```bash
-python3 -m pytest tests/test_antler.py
-```
+- TLS 1.2+ is required for remote Antler client/server connections.
+- Clients verify server trust and hostname; mutual TLS is optional.
+- Never commit tokens, router keys, certificates, or private keys.
+- Keep router API keys read-only and restricted to the managed router.
+- No packet payload capture or Wi-Fi identity inference is provided.
