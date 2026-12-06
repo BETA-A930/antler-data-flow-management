@@ -1,0 +1,28 @@
+# /etc/systemd/system/antler-usb.service
+#
+# Copy this unit to a Linux live/portable system only after reviewing it.
+# Store secrets in /etc/antler, not in this repository or USB public folders.
+
+[Unit]
+Description=Antler Portable TLS Control Server
+Documentation=https://github.com/BETA-A930/antler-data-flow-management
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=antler
+Group=antler
+WorkingDirectory=/opt/antler
+EnvironmentFile=/etc/antler/antler.env
+ExecStart=/opt/antler/.venv/bin/python3 /opt/antler/portable/antler_usb_launch.py --host 0.0.0.0 --port 6777 --tls-cert /etc/antler/server.crt --tls-key /etc/antler/server.key
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/antler
+
+[Install]
+WantedBy=multi-user.target
