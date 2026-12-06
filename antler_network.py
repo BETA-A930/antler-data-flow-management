@@ -4,6 +4,7 @@ import json
 import shlex
 import socket
 import threading
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Iterable, Protocol
@@ -17,6 +18,17 @@ class FlowRule:
     destination: str
     port: int | None = None
     action: str = "allow"
+
+
+@dataclass(frozen=True)
+class TrafficRecord:
+    timestamp: str
+    interface: str
+    source: str
+    destination: str
+    protocol: str
+    bytes_sent: int = 0
+    bytes_received: int = 0
 
 
 class FlowPolicy:
@@ -49,19 +61,74 @@ class FlowPolicy:
 
 class RouterAdapter(Protocol):
     def snapshot(self) -> dict[str, Any]: ...
+    def traffic(self) -> dict[str, Any]: ...
     def apply(self, policy: FlowPolicy) -> dict[str, Any]: ...
 
 
 class LocalObservingAdapter:
-    """Safe placeholder adapter that reports local policy state.
+    """Read-only local network telemetry adapter.
 
-    Replace this with a vendor-specific adapter that uses the router's official
-    API and scoped credentials. It deliberately does not execute arbitrary OS or
-    router commands.
+    It reports interface counters, not packet contents. Vendor-specific adapters
+    can replace it to expose router NetFlow, IPFIX, or SNMP telemetry.
     """
 
+    def __init__(self) -> None:
+        self._previous: dict[str, tuple[int, int]] = {}
+
+    def _counters(self) -> dict[str, dict[str, int]]:
+        try:
+            from psutil import net_io_counters
+        except ImportError:
+            return {}
+
+        result: dict[str, dict[str, int]] = {}
+        for name, counters in net_io_counters(pernic=True).items():
+            result[name] = {
+                "bytes_sent": counters.bytes_sent,
+                "bytes_recv": counters.bytes_recv,
+                "packets_sent": counters.packets_sent,
+                "packets_recv": counters.packets_recv,
+                "errors_in": counters.errin,
+                "errors_out": counters.errout,
+                "drops_in": counters.dropin,
+                "drops_out": counters.dropout,
+            }
+        return result
+
     def snapshot(self) -> dict[str, Any]:
-        return {"connected": True, "source": "local-adapter", "traffic": []}
+        return {
+            "connected": True,
+            "source": "local-interface-counters",
+            "interfaces": self._counters(),
+            "traffic": self.traffic()["records"],
+        }
+
+    def traffic(self) -> dict[str, Any]:
+        counters = self._counters()
+        records: list[dict[str, Any]] = []
+        for interface, values in counters.items():
+            key = (values["bytes_sent"], values["bytes_recv"])
+            previous = self._previous.get(interface)
+            if previous is not None:
+                sent_delta = max(0, key[0] - previous[0])
+                recv_delta = max(0, key[1] - previous[1])
+                if sent_delta or recv_delta:
+                    records.append(asdict(TrafficRecord(
+                        timestamp=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        interface=interface,
+                        source="local",
+                        destination="network",
+                        protocol="aggregate",
+                        bytes_sent=sent_delta,
+                        bytes_received=recv_delta,
+                    )))
+            self._previous[interface] = key
+
+        return {
+            "source": "local-interface-counters",
+            "privacy": "No packet payload or Wi-Fi security keys are collected",
+            "records": records,
+        }
 
     def apply(self, policy: FlowPolicy) -> dict[str, Any]:
         return {
@@ -69,6 +136,22 @@ class LocalObservingAdapter:
             "reason": "No router API adapter configured",
             "rule_count": len(policy.rules),
         }
+
+
+class TrafficPolicyAdapter:
+    """Filters aggregate telemetry through the current flow policy."""
+
+    def __init__(self, policy: FlowPolicy, adapter: RouterAdapter) -> None:
+        self.policy = policy
+        self.adapter = adapter
+
+    def snapshot(self) -> dict[str, Any]:
+        base = self.adapter.snapshot()
+        traffic = self.adapter.traffic()
+        base["traffic"] = traffic["records"]
+        base["traffic_source"] = traffic["source"]
+        base["privacy"] = traffic.get("privacy")
+        return base
 
 
 @dataclass(frozen=True)
@@ -103,6 +186,8 @@ class AntlerControlServer:
         command = str(request.get("command", "")).strip()
         if command == "status":
             return {"ok": True, "data": self.adapter.snapshot()}
+        if command == "traffic":
+            return {"ok": True, "data": self.adapter.traffic()}
         if command == "flow list":
             return {"ok": True, "data": [asdict(r) for r in self.policy.list_rules()]}
         if command == "router apply":
@@ -203,7 +288,7 @@ class AntlerNetworkShell:
         if not args:
             return ""
         if args == ["help"]:
-            return "flow list | flow add NAME PROTOCOL SOURCE DESTINATION [PORT] [allow|deny] | flow remove NAME | policy save PATH | policy load PATH | status | router apply"
+            return "flow list | flow add NAME PROTOCOL SOURCE DESTINATION [PORT] [allow|deny] | flow remove NAME | policy save PATH | policy load PATH | status | traffic | router apply"
         if args[:2] == ["flow", "list"]:
             if not self.policy.rules:
                 return "No flow rules configured."
@@ -234,10 +319,13 @@ class AntlerNetworkShell:
             except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
                 return f"antler: {error}"
             return f"Policy loaded from {args[2]}"
+        local_adapter = LocalObservingAdapter()
         if args == ["status"]:
-            return json.dumps(LocalObservingAdapter().snapshot(), indent=2)
+            return json.dumps(local_adapter.snapshot(), indent=2)
+        if args == ["traffic"]:
+            return json.dumps(local_adapter.traffic(), indent=2)
         if args == ["router", "apply"]:
-            return json.dumps(LocalObservingAdapter().apply(self.policy), indent=2)
+            return json.dumps(local_adapter.apply(self.policy), indent=2)
         return f"antler: unknown command: {' '.join(args)}"
 
 
